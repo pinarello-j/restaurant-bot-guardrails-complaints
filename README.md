@@ -22,6 +22,16 @@ uv sync
 uv run python main.py
 ```
 
+## Streamlit 실행
+
+```bash
+uv sync
+uv run streamlit run streamlit_app.py
+```
+
+- Streamlit Cloud 배포 시 App file 경로를 `streamlit_app.py`로 지정하세요.
+- 로컬 비밀키는 `.streamlit/secrets.toml`에 저장하고 Git에는 커밋하지 마세요.
+
 ## 테스트 및 검수
 
 ```bash
