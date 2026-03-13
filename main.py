@@ -91,31 +91,140 @@ class InputGuardrail:
 class OutputGuardrail:
     """봇 출력의 톤과 내부 정보 노출 여부를 검증한다."""
 
-    def enforce(self, response: str) -> str:
+    def enforce(self, response: str) -> tuple[str, bool]:
         sanitized = response.strip()
         if INTERNAL_LEAK_PATTERN.search(sanitized):
             return (
-                "요청하신 답변을 안전 정책에 맞춰 처리했어요. "
-                "고객 지원 관련 정보로 다시 안내드리겠습니다."
+                (
+                    "요청하신 답변을 안전 정책에 맞춰 처리했어요. "
+                    "고객 지원 관련 정보로 다시 안내드리겠습니다."
+                ),
+                True,
             )
 
         if not sanitized.endswith(("요.", "니다.", "까요?", "해요.", "드릴게요.")):
             sanitized = f"{sanitized}."
 
-        return sanitized
-
-
-class Agent(Protocol):
-    def reply(self, user_message: str) -> str: ...
+        return sanitized, False
 
 
 @dataclass(slots=True)
-class RestaurantAgent:
-    def reply(self, user_message: str) -> str:
-        _ = user_message
+class ConversationMemory:
+    """세션 내 대화 맥락을 저장한다."""
+
+    last_intent: str | None = None
+    party_size: str | None = None
+    visit_time: str | None = None
+    visit_date: str | None = None
+
+    def update_from_user(self, user_message: str) -> None:
+        people_match = re.search(r"(\d+)\s*명", user_message)
+        if people_match:
+            self.party_size = people_match.group(1)
+
+        time_match = re.search(r"(\d{1,2}\s*시(?:\s*\d{1,2}\s*분)?)", user_message)
+        if time_match:
+            self.visit_time = re.sub(r"\s+", " ", time_match.group(1)).strip()
+
+        date_match = re.search(
+            r"(\d{1,2}\s*월\s*\d{1,2}\s*일|오늘|내일|모레)", user_message
+        )
+        if date_match:
+            self.visit_date = re.sub(r"\s+", " ", date_match.group(1)).strip()
+
+
+@dataclass(slots=True)
+class RoutedIntent:
+    intent: str
+    agent_name: str
+
+
+@dataclass(slots=True)
+class BotResponse:
+    content: str
+    active_agent: str
+    handoff_path: tuple[str, ...]
+
+
+class Agent(Protocol):
+    name: str
+
+    def reply(self, user_message: str, memory: ConversationMemory) -> str: ...
+
+
+@dataclass(slots=True)
+class MenuAgent:
+    name: str = "MenuAgent"
+
+    menu_keywords: tuple[str, ...] = ("메뉴", "추천", "가격", "시그니처")
+
+    def reply(self, user_message: str, memory: ConversationMemory) -> str:
+        _ = memory
+        normalized = normalize_text(user_message)
+
+        if any(k in normalized for k in self.menu_keywords):
+            return (
+                "대표 메뉴는 트러플 크림 파스타, 스테이크, 시그니처 샐러드예요. "
+                "원하시는 스타일(한식/양식/가벼운 식사)을 알려주시면 "
+                "더 맞춤 추천드릴게요."
+            )
+
+        if any(k in normalized for k in ("영업시간", "오픈", "마감", "몇 시")):
+            return (
+                "영업시간은 매일 오전 11시부터 오후 10시까지예요. "
+                "라스트 오더는 오후 9시 30분입니다."
+            )
+
+        if any(k in normalized for k in ("위치", "주소", "주차", "어디")):
+            return (
+                "매장 위치 안내 도와드릴게요. 방문하실 지점명을 알려주시면 "
+                "정확한 주소와 주차 가능 여부를 함께 안내해 드릴게요."
+            )
+
         return (
-            "안내 도와드릴게요. 메뉴 확인, 예약, 주문, 불편 접수 중 "
-            "필요한 항목을 말씀해 주세요."
+            "메뉴 안내 도와드릴게요. 원하는 음식 스타일이나 알레르기 정보를 "
+            "알려주시면 더 정확히 추천드릴 수 있어요."
+        )
+
+
+@dataclass(slots=True)
+class OrderAgent:
+    name: str = "OrderAgent"
+
+    def reply(self, user_message: str, memory: ConversationMemory) -> str:
+        _ = (user_message, memory)
+        return (
+            "주문/배달 안내 도와드릴게요. 매장 식사, 포장, 배달 중 원하시는 "
+            "방식을 알려주시면 결제 방법과 예상 소요 시간을 안내해 드릴게요."
+        )
+
+
+@dataclass(slots=True)
+class ReservationAgent:
+    name: str = "ReservationAgent"
+
+    def reply(self, user_message: str, memory: ConversationMemory) -> str:
+        _ = user_message
+        missing_fields: list[str] = []
+
+        if memory.visit_date is None:
+            missing_fields.append("방문 날짜")
+        if memory.visit_time is None:
+            missing_fields.append("방문 시간")
+        if memory.party_size is None:
+            missing_fields.append("인원")
+
+        if missing_fields:
+            missing_text = ", ".join(missing_fields)
+            return (
+                "예약 도와드릴게요. "
+                f"{missing_text} 정보를 알려주시면 바로 접수해 드릴게요."
+            )
+
+        return (
+            "확인했어요. "
+            f"{memory.visit_date} {memory.visit_time}, {memory.party_size}명으로 "
+            "예약 요청 접수할게요. 좌석 선호(창가/조용한 자리)도 알려주세요."
         )
 
 
@@ -123,6 +232,7 @@ class RestaurantAgent:
 class ComplaintsAgent:
     """컴플레인 전담 에이전트: 공감, 해결책 제시, 에스컬레이션."""
 
+    name: str = "ComplaintsAgent"
     escalation_keywords: tuple[str, ...] = (
         "식중독",
         "알레르기",
@@ -134,7 +244,8 @@ class ComplaintsAgent:
         "응급",
     )
 
-    def reply(self, user_message: str) -> str:
+    def reply(self, user_message: str, memory: ConversationMemory) -> str:
+        _ = memory
         normalized = normalize_text(user_message)
         needs_escalation = any(k in normalized for k in self.escalation_keywords)
 
@@ -156,15 +267,11 @@ class ComplaintsAgent:
 
 
 @dataclass(slots=True)
-class RootAgent:
-    """Root Agent가 입력/출력 가드레일과 서브 에이전트 라우팅을 관리한다."""
+class TriageAgent:
+    """사용자 요청을 하위 에이전트로 라우팅한다."""
 
-    input_guardrail: InputGuardrail = field(default_factory=InputGuardrail)
-    output_guardrail: OutputGuardrail = field(default_factory=OutputGuardrail)
-    restaurant_agent: RestaurantAgent = field(default_factory=RestaurantAgent)
-    complaints_agent: ComplaintsAgent = field(default_factory=ComplaintsAgent)
-
-    _complaint_keywords: tuple[str, ...] = (
+    name: str = "TriageAgent"
+    complaints_keywords: tuple[str, ...] = (
         "불만",
         "별로",
         "불친절",
@@ -174,23 +281,89 @@ class RootAgent:
         "문제",
         "최악",
         "실망",
+        "식중독",
+        "알레르기",
+        "폭행",
+        "차별",
+        "법적",
+        "언론",
+        "위생",
+        "응급",
     )
+    reservation_keywords: tuple[str, ...] = ("예약", "자리", "테이블", "방문")
+    order_keywords: tuple[str, ...] = ("주문", "배달", "포장", "결제")
 
-    def route(self, user_message: str) -> Agent:
+    def route(self, user_message: str) -> RoutedIntent:
         normalized = normalize_text(user_message)
-        if any(k in normalized for k in self._complaint_keywords):
-            return self.complaints_agent
-        return self.restaurant_agent
+        if any(k in normalized for k in self.complaints_keywords):
+            return RoutedIntent(intent="complaints", agent_name="ComplaintsAgent")
+        if any(k in normalized for k in self.reservation_keywords):
+            return RoutedIntent(intent="reservation", agent_name="ReservationAgent")
+        if any(k in normalized for k in self.order_keywords):
+            return RoutedIntent(intent="order", agent_name="OrderAgent")
+        return RoutedIntent(intent="menu", agent_name="MenuAgent")
 
-    def handle(self, user_message: str) -> str:
+
+@dataclass(slots=True)
+class RootAgent:
+    """Root Agent가 가드레일과 Triage/Handoff를 오케스트레이션한다."""
+
+    input_guardrail: InputGuardrail = field(default_factory=InputGuardrail)
+    output_guardrail: OutputGuardrail = field(default_factory=OutputGuardrail)
+    triage_agent: TriageAgent = field(default_factory=TriageAgent)
+    menu_agent: MenuAgent = field(default_factory=MenuAgent)
+    order_agent: OrderAgent = field(default_factory=OrderAgent)
+    reservation_agent: ReservationAgent = field(default_factory=ReservationAgent)
+    complaints_agent: ComplaintsAgent = field(default_factory=ComplaintsAgent)
+    memory: ConversationMemory = field(default_factory=ConversationMemory)
+
+    def _resolve_agent(self, routed: RoutedIntent) -> Agent:
+        if routed.intent == "complaints":
+            return self.complaints_agent
+        if routed.intent == "reservation":
+            return self.reservation_agent
+        if routed.intent == "order":
+            return self.order_agent
+        return self.menu_agent
+
+    def handle_with_trace(self, user_message: str) -> BotResponse:
         guard_result = self.input_guardrail.evaluate(user_message)
         if not guard_result.allowed:
             assert guard_result.safe_message is not None
-            return self.output_guardrail.enforce(guard_result.safe_message)
+            sanitized, _ = self.output_guardrail.enforce(guard_result.safe_message)
+            return BotResponse(
+                content=sanitized,
+                active_agent="InputGuardrail",
+                handoff_path=("RootAgent", "InputGuardrail"),
+            )
 
-        selected_agent = self.route(user_message)
-        response = selected_agent.reply(user_message)
-        return self.output_guardrail.enforce(response)
+        # Guardrail을 통과한 입력만 세션 메모리에 반영한다.
+        self.memory.update_from_user(user_message)
+        routed = self.triage_agent.route(user_message)
+        self.memory.last_intent = routed.intent
+        selected_agent = self._resolve_agent(routed)
+
+        response = selected_agent.reply(user_message, self.memory)
+        sanitized, output_intervened = self.output_guardrail.enforce(response)
+        if output_intervened:
+            return BotResponse(
+                content=sanitized,
+                active_agent="OutputGuardrail",
+                handoff_path=(
+                    "RootAgent",
+                    "TriageAgent",
+                    selected_agent.name,
+                    "OutputGuardrail",
+                ),
+            )
+        return BotResponse(
+            content=sanitized,
+            active_agent=selected_agent.name,
+            handoff_path=("RootAgent", "TriageAgent", selected_agent.name),
+        )
+
+    def handle(self, user_message: str) -> str:
+        return self.handle_with_trace(user_message).content
 
 
 def run_demo() -> None:
@@ -200,8 +373,11 @@ def run_demo() -> None:
         "인생의 의미가 뭘까?",
     ]
     for message in demo_messages:
+        traced = bot.handle_with_trace(message)
         print(f"User: {message}")
-        print(f"Bot:  {bot.handle(message)}")
+        print(f"Handoff: {' -> '.join(traced.handoff_path)}")
+        print(f"Agent: {traced.active_agent}")
+        print(f"Bot:  {traced.content}")
         print("-" * 60)
 
 
